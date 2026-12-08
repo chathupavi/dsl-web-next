@@ -38,7 +38,14 @@ export function validate(p){
 export const completedDate=o=>millis(o.completedAt??o.timestamp);
 export function effectiveBase(o){return o.priceAdjustedTotal??o.priceFinalTotal;}
 export function paidBase(o){return o.pricePayableTotal??effectiveBase(o);}
-export function serviceLines(o){return Array.isArray(o.servicesRequested)?o.servicesRequested.filter(x=>x&&typeof x.serviceId==='string'&&x.serviceId&&Number.isSafeInteger(money(x.price))&&money(x.price)>=0).map(x=>({id:x.serviceId,cents:money(x.price)})):[];}
+export function serviceLines(o){
+  if(!Array.isArray(o.servicesRequested))return [];
+  return o.servicesRequested.flatMap(x=>{
+    if(!x||typeof x.serviceId!=='string'||!x.serviceId)return [];
+    const cents=money(x.priceAfterDiscount??x.price);
+    return Number.isSafeInteger(cents)&&cents>=0?[{id:x.serviceId,cents}]:[];
+  });
+}
 const normalizedStatus=o=>String(o.status??'').trim().toLowerCase();
 export const isCompletedOrder=o=>['completed','delivered'].includes(normalizedStatus(o));
 export const isSubmittedOrder=o=>['pending','ongoing','completed','delivered'].includes(normalizedStatus(o));

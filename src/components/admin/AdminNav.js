@@ -273,7 +273,7 @@ export default function AdminNav({ session }) {
           ====================================== */}
 
           <form
-            action="/admin/api/auth/logout"
+            action="/api/auth/logout"
             method="POST"
             className="logout-form"
           >
