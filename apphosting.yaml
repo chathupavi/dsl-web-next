@@ -69,5 +69,15 @@ env:
     availability:
       - RUNTIME
 
+  - variable: PROMOTION_HISTORY_READY
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: PROMOTION_SETTLEMENT_READY
+    value: "false"
+    availability:
+      - RUNTIME
+
   - variable: OTP_PEPPER
     secret: OTP_PEPPER

@@ -1,26 +1,8 @@
-import {
-  Manrope,
-  Geist_Mono,
-} from "next/font/google";
+
+import "@fontsource-variable/manrope";
+import "@fontsource-variable/geist-mono";
 
 import "./globals.css";
-
-const manrope = Manrope({
-  variable: "--font-manrope",
-  subsets: ["latin"],
-  weight: [
-    "400",
-    "500",
-    "600",
-    "700",
-    "800",
-  ],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata = {
   title: {
@@ -72,7 +54,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${manrope.variable} ${geistMono.variable} h-full scroll-smooth antialiased`}
+      className="h-full scroll-smooth antialiased"
     >
       <body className="min-h-screen overflow-x-hidden bg-white font-sans text-[#06254B]">
         {children}

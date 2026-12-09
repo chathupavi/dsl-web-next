@@ -3,61 +3,42 @@ import "server-only";
 import { adminDb } from "@/lib/firebase-admin";
 
 export async function hasPromotionAccess(user) {
-  if (!user?.uid) {
-    return false;
-  }
+  if (!user?.uid) return false;
 
-  // Preserve existing administrator access
-  if (user.admin === true) {
-    return true;
-  }
+  // Preserve existing trusted Firebase administrator access.
+  if (user.admin === true) return true;
 
-  // Preferred: identify employee using Firebase UID
-  let snapshot = await adminDb
+  // The employee document ID is the Firebase Authentication UID.
+  const snapshot = await adminDb
     .collection("users")
-    .where("firebaseUid", "==", user.uid)
-    .limit(2)
+    .doc(user.uid)
     .get();
 
-  // Support your existing email-based employee system
-  if (snapshot.empty) {
-    if (!user.email || user.email_verified !== true) {
-      return false;
-    }
-
-    snapshot = await adminDb
-      .collection("users")
-      .where("email", "==", user.email)
-      .limit(2)
-      .get();
-  }
-
-  // Reject missing or duplicate employee profiles
-  if (snapshot.size !== 1) {
+  if (!snapshot.exists) {
+    console.warn("[Promotion Auth] Employee document not found");
     return false;
   }
 
-  const employee = snapshot.docs[0].data();
+  const employee = snapshot.data();
 
-  // Prevent access through another employee's profile
-  if (
-    employee.firebaseUid &&
-    employee.firebaseUid !== user.uid
-  ) {
-    return false;
-  }
-
-  // Reject disabled employee accounts
   if (
     employee.active === false ||
+    employee.isActive === false ||
     employee.disabled === true
   ) {
+    console.warn("[Promotion Auth] Employee account inactive");
     return false;
   }
 
-  // Reuse existing employee permissions
-  return (
-    employee.isOrderReviewConfirmed === true ||
-    employee.isDeliveryConfirmed === true
-  );
+  const canReviewOrders = employee.isOrderReviewConfirmed === true;
+  const canConfirmDelivery = employee.isDeliveryConfirmed === true;
+  const allowed = canReviewOrders || canConfirmDelivery;
+
+  console.log("[Promotion Auth]", {
+    canReviewOrders,
+    canConfirmDelivery,
+    allowed,
+  });
+
+  return allowed;
 }

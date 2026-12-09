@@ -48,7 +48,14 @@ export function serviceLines(o){
 }
 const normalizedStatus=o=>String(o.status??'').trim().toLowerCase();
 export const isCompletedOrder=o=>['completed','delivered'].includes(normalizedStatus(o));
-export const isSubmittedOrder=o=>['pending','ongoing','completed','delivered'].includes(normalizedStatus(o));
+export const isSubmittedOrder = o =>
+  [
+    'pending',
+    'ongoing',
+    'wait for review',
+    'completed',
+    'delivered'
+  ].includes(normalizedStatus(o));
 export function profile(orders,now=Date.now()){
   const completed=orders.filter(isCompletedOrder);
   const dated=completed.filter(o=>Number.isFinite(completedDate(o))&&completedDate(o)<=now);

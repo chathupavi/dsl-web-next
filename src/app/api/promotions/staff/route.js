@@ -9,6 +9,8 @@ import {
   getServiceCategories,
 } from "@/lib/admin-data";
 
+import { hasPromotionAccess } from "@/lib/promotions/staff-auth";
+
 import {
   active,
   eligible,
@@ -58,86 +60,6 @@ const summary = (id, p) => ({
   minBill: p.minBill,
   maxDiscount: p.maxDiscount,
 });
-
-/* =========================================================
-   EMPLOYEE PERMISSION VALIDATION
-
-   Reuses the existing Firestore users collection.
-   No promotionStaff custom claim required.
-========================================================= */
-
-async function hasPromotionAccess(user) {
-  if (!user?.uid) {
-    return false;
-  }
-
-  // Existing Firebase administrators
-  if (user.admin === true) {
-    return true;
-  }
-
-  // -------------------------------------------------------
-  // 1. Find employee using Firebase Authentication UID
-  // -------------------------------------------------------
-
-  let snapshot = await adminDb
-    .collection("users")
-    .where("firebaseUid", "==", user.uid)
-    .limit(2)
-    .get();
-
-  // -------------------------------------------------------
-  // 2. Fall back to existing verified email-based profiles
-  // -------------------------------------------------------
-
-  if (snapshot.empty) {
-    if (!user.email || user.email_verified !== true) {
-      return false;
-    }
-
-    snapshot = await adminDb
-      .collection("users")
-      .where("email", "==", user.email)
-      .limit(2)
-      .get();
-  }
-
-  // Reject missing or duplicate employee profiles
-  if (snapshot.size !== 1) {
-    return false;
-  }
-
-  const employee = snapshot.docs[0].data();
-
-  // Ensure employee profile belongs to authenticated user
-  if (
-    employee.firebaseUid &&
-    employee.firebaseUid !== user.uid
-  ) {
-    return false;
-  }
-
-  // Reject inactive or disabled employees
-  if (
-    employee.active === false ||
-    employee.isActive === false ||
-    employee.disabled === true
-  ) {
-    return false;
-  }
-
-  // -------------------------------------------------------
-  // 3. Reuse existing employee permissions
-  // -------------------------------------------------------
-
-  const canReviewOrders =
-    employee.isOrderReviewConfirmed === true;
-
-  const canConfirmDelivery =
-    employee.isDeliveryConfirmed === true;
-
-  return canReviewOrders || canConfirmDelivery;
-}
 
 /* =========================================================
    REQUEST AUTHENTICATION

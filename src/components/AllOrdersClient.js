@@ -106,6 +106,125 @@ function getOrderNumber(orderId) {
 
 
 /* =========================================================
+   CUSTOMER BILLING — DISPLAY ONLY
+   All recorded redemption amounts originate from the server.
+========================================================= */
+
+const moneyFormatter = new Intl.NumberFormat("en-LK", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function moneyCents(value) {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value.trim())) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const cents = Math.round(n * 100);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+function formatMoney(cents) {
+  return cents == null ? "Unavailable" : `Rs. ${moneyFormatter.format(cents / 100)}`;
+}
+
+function promotionTitle(p) {
+  return typeof p?.title === "string" && p.title.trim()
+    ? p.title.trim()
+    : "Deluxe promotion";
+}
+
+function customerBilling(order) {
+  const standard = moneyCents(order.priceFinalTotal);
+  const adjusted = moneyCents(order.priceAdjustedTotal);
+  const base = adjusted ?? standard;
+  const applied = order.promotionApplied;
+  const requested = order.promotionRequested;
+  const discount = moneyCents(order.promotionDiscountAmount);
+  const payable = moneyCents(order.pricePayableTotal);
+  const hasSettlement = applied != null || order.pricePayableTotal != null ||
+    (order.promotionDiscountAmount != null && discount !== 0);
+  const result = { mode: "standard", base, discount: 0, payable: base, title: null };
+
+  // Recorded promotions always take precedence over requested promotions.
+  if (hasSettlement) {
+    const pBase = moneyCents(applied?.base);
+    const pDiscount = moneyCents(applied?.discount);
+    const pPayable = moneyCents(applied?.payable);
+    const valid = typeof applied?.id === "string" && applied.id.trim() &&
+      pBase != null && pDiscount != null && pDiscount > 0 &&
+      pPayable != null && payable != null && (discount ?? pDiscount) === pDiscount &&
+      (order.promotionDiscountAmount == null || discount != null) &&
+      pBase - pDiscount === pPayable && payable === pPayable;
+    if (!valid || base !== pBase) {
+      return { ...result, mode: "review", payable: null };
+    }
+    return { mode: "applied", base: pBase, discount: pDiscount, payable, title: promotionTitle(applied) };
+  }
+
+  if (requested != null && !["cancelled", "canceled", "rejected", "declined", "expired", "removed"].includes(String(requested?.status ?? "").toLowerCase())) {
+    const pBase = moneyCents(requested?.estimatedBase);
+    const pDiscount = moneyCents(requested?.estimatedDiscount);
+    const pPayable = moneyCents(requested?.estimatedPayable);
+    const open = ["Pending", "Ongoing", "Completed"].includes(order.status);
+    if (!open || requested?.status !== "pending" || typeof requested?.id !== "string" || !requested.id.trim() ||
+        pBase == null || pBase !== base || pDiscount == null || pDiscount <= 0 ||
+        pPayable == null || pBase - pDiscount !== pPayable) {
+      return { ...result, mode: "review", payable: null };
+    }
+    return { ...result, mode: "requested", title: promotionTitle(requested), estimatedDiscount: pDiscount, estimatedPayable: pPayable };
+  }
+  return base == null ? { ...result, mode: "review", payable: null } : result;
+}
+
+function CustomerBillingCard({ order, meta }) {
+  const bill = customerBilling(order);
+  const requested = bill.mode === "requested";
+  const applied = bill.mode === "applied";
+  const review = bill.mode === "review";
+  const hasOffer = requested || applied;
+  const visibleDiscount = requested ? bill.estimatedDiscount : bill.discount;
+  const visiblePayable = requested ? bill.estimatedPayable : bill.payable;
+
+  return (
+    <aside className="relative flex min-h-[180px] min-w-0 flex-col overflow-hidden rounded-[25px] bg-gradient-to-br from-[#073B5C] to-[#0A7898] p-5 text-white shadow-[0_18px_45px_rgba(7,59,92,0.18)]">
+      <div className="pointer-events-none absolute -right-12 -top-12 h-32 w-32 rounded-full bg-[#66C83D]/15" />
+      <div className="relative z-10">
+        <p className="text-[10px] font-black uppercase tracking-[0.15em] text-white/75">Billing summary</p>
+        {hasOffer && (
+          <motion.div initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} className="mt-3 rounded-2xl border border-[#A0E886]/25 bg-[#92E869]/10 p-3">
+            <p className="text-[9px] font-black uppercase tracking-wider text-[#C4F4AD]">{applied ? "Promotion applied" : "Promotion requested"}</p>
+            <p className="mt-1 break-words text-sm font-bold text-white">{bill.title}</p>
+            <p className="mt-1 text-[11px] font-medium text-[#D8F7CC]">{applied ? "Your savings" : "Estimated savings"}: {formatMoney(visibleDiscount)}</p>
+          </motion.div>
+        )}
+        {hasOffer && (
+          <dl className="mt-4 space-y-2 text-xs">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1"><dt className="text-white/75">Before promotion</dt><dd className="font-semibold tabular-nums">{formatMoney(bill.base)}</dd></div>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1"><dt className="text-[#D8F7CC]">{requested ? "Estimated discount" : "Promotion discount"}</dt><dd className="font-bold tabular-nums text-[#D8F7CC]">− {formatMoney(visibleDiscount)}</dd></div>
+          </dl>
+        )}
+        <div className={hasOffer ? "mt-4 border-t border-white/15 pt-4" : "mt-3"}>
+          <p className="text-[10px] font-black uppercase tracking-[0.14em] text-white/75">{requested ? "Estimated payable" : review ? "Amount under review" : "Final amount"}</p>
+          {!review && <p className="mt-2 break-words text-2xl font-black tracking-tight tabular-nums">{formatMoney(visiblePayable)}</p>}
+          {requested && <p className="mt-2 text-[11px] leading-5 text-white/85">Current bill: {formatMoney(bill.base)}. Your reward is subject to final confirmation.</p>}
+          {review && <p className="mt-2 text-xs leading-5 text-white/90">Please contact Deluxe Shoe Laundry to confirm your final bill.</p>}
+        </div>
+      </div>
+      <div className="relative z-10 my-5 h-px bg-white/15" />
+      <div className="relative z-10 mt-auto">
+        <p className="text-[9px] font-black uppercase tracking-[0.14em] text-white/75">Current status</p>
+        <div className="mt-2 flex items-center gap-2">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: meta.dot }} />
+          <p className="text-sm font-black">{meta.label}</p>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+
+/* =========================================================
    ORDER STATUS
 ========================================================= */
 
@@ -1895,7 +2014,7 @@ export default function AllOrdersClient({
 
                     {/* MAIN ORDER GRID */}
 
-                    <div className="grid gap-7 p-5 sm:p-7 xl:grid-cols-[1.08fr_1.35fr_1.2fr_0.75fr]">
+                    <div className="grid gap-7 p-5 sm:p-7 xl:grid-cols-[1.08fr_1.25fr_1.15fr_1fr]">
 
                       {/* IMAGE */}
 
@@ -2044,61 +2163,7 @@ export default function AllOrdersClient({
 
                       {/* PRICE / STATUS */}
 
-                      <aside className="relative flex min-h-[180px] flex-col overflow-hidden rounded-[25px] bg-gradient-to-br from-[#073B5C] to-[#0A7898] p-5 text-white shadow-[0_18px_45px_rgba(7,59,92,0.18)]">
-                        <div className="absolute -right-12 -top-12 h-32 w-32 rounded-full bg-[#66C83D]/15" />
-
-                        <div className="relative z-10">
-                          <p className="text-[9px] font-black uppercase tracking-[0.18em] text-white/50">
-                            Final Amount
-                          </p>
-
-                          <p className="mt-2 text-2xl font-black tracking-tight">
-                            <span className="mr-1 text-xs font-bold text-white/60">
-                              Rs.
-                            </span>
-
-                            {Number(
-                              order.priceFinalTotal ||
-                              0
-                            ).toLocaleString(
-                              "en-LK",
-                              {
-                                minimumFractionDigits:
-                                  2,
-
-                                maximumFractionDigits:
-                                  2,
-                              }
-                            )}
-                          </p>
-                        </div>
-
-
-                        <div className="relative z-10 my-5 h-px bg-white/10" />
-
-
-                        <div className="relative z-10 mt-auto">
-                          <p className="text-[9px] font-black uppercase tracking-[0.14em] text-white/45">
-                            Current Status
-                          </p>
-
-                          <div className="mt-2 flex items-center gap-2">
-                            <span
-                              className="h-2.5 w-2.5 rounded-full"
-                              style={{
-                                backgroundColor:
-                                  meta.dot,
-                              }}
-                            />
-
-                            <p className="text-sm font-black">
-                              {
-                                meta.label
-                              }
-                            </p>
-                          </div>
-                        </div>
-                      </aside>
+                      <CustomerBillingCard order={order} meta={meta} />
 
                     </div>
 
