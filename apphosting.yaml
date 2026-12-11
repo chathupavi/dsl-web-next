@@ -75,7 +75,27 @@ env:
       - RUNTIME
 
   - variable: PROMOTION_SETTLEMENT_READY
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: PROMOTION_DELIVERY_SCHEMA_VERIFIED
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: PROMOTION_SMS_ENABLED
     value: "false"
+    availability:
+      - RUNTIME
+
+  - variable: PROMOTION_SMS_INTERNAL_SECRET
+    secret: PROMOTION_SMS_INTERNAL_SECRET
+    availability:
+      - RUNTIME
+
+  - variable: PROMOTION_SMS_ADMIN_ORIGIN
+    value: "https://deluxe-backend67--deluxe-shoe-laundry.asia-southeast1.hosted.app"
     availability:
       - RUNTIME
 

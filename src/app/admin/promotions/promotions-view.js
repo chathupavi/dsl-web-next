@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import CampaignSmsPanel from "./campaign-sms-panel";
 
 /* =========================================================
    DELUXE | PROMOTIONS & LOYALTY
@@ -49,7 +50,17 @@ const dateLabel = v => {
   const d = new Date(v);
   return v && Number.isFinite(d.getTime()) ? d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Colombo" }) : "—";
 };
+function deletionTimeLeft(c,now){
+  const v=c.createdAt, seconds=v?.seconds??v?._seconds, nanos=v?.nanoseconds??v?._nanoseconds??0;
+  const created=typeof v==='number'?v:typeof v==='string'?Date.parse(v):Number.isFinite(seconds)?seconds*1000+nanos/1e6:NaN;
+  return Number.isFinite(created)&&created<=now&&!c.deletedAt&&c.status!=='deleted'?Math.max(0,86400000-(now-created)):0;
+}
+function canDeleteCampaign(c,now){return deletionTimeLeft(c,now)>0&&Number(c.redemptions??0)===0;
+}
+function deletionLabel(c,now){const minutes=Math.ceil(deletionTimeLeft(c,now)/60000);return `${Math.floor(minutes/60)}h ${minutes%60}m left`;
+}
 function campaignStatus(c, now) {
+  if(c.deletedAt||c.status==='deleted')return "Deleted";
   if (c.endsAt <= now) return "Expired";
   if (c.status === "paused") return "Paused";
   if (c.startsAt > now) return "Scheduled";
@@ -218,6 +229,10 @@ export default function PromotionsView({ initialCategories = [] }) {
   const [notice, setNotice] = useState("");
   const [preset, setPreset] = useState("Loyalty");
   const [tab, setTab] = useState("builder");
+  const [smsAfterActivation, setSmsAfterActivation] = useState(false);
+  const [smsCampaign, setSmsCampaign] = useState(null);
+  const [smsDraft, setSmsDraft] = useState(null);
+  const [smsTemplate, setSmsTemplate] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [campaignQuery, setCampaignQuery] = useState("");
   const [customerQuery, setCustomerQuery] = useState("");
@@ -230,7 +245,7 @@ export default function PromotionsView({ initialCategories = [] }) {
 
   async function refresh() {
     setLoading(true); setLoadError("");
-    try { const d = await request(); setCampaigns(Array.isArray(d.campaigns) ? d.campaigns : []); }
+    try { const d = await request(); setCampaigns(Array.isArray(d.campaigns) ? d.campaigns.filter(c=>!c.deletedAt&&c.status!=='deleted') : []); }
     catch (e) { setLoadError(e.message); }
     finally { setLoading(false); setNow(Date.now()); }
   }
@@ -258,7 +273,12 @@ export default function PromotionsView({ initialCategories = [] }) {
   }
   function applyPreset(x) {
     if (lock.current) return;
-    setCreditReference(''); setP({ ...defaults(), ...x.values }); setPreset(x.name); setResult(null); setError(""); setNotice("");
+    setCreditReference(''); setSmsTemplate(""); setP({ ...defaults(), ...x.values }); setPreset(x.name); setResult(null); setError(""); setNotice("");
+  }
+  async function deleteCampaign(c){
+    if(lock.current||!window.confirm(`Delete “${c.title}”? This is only allowed within 24 hours of creation, before customer SMS or reward activity. Test history is retained.`))return;
+    lock.current=true;setBusy('delete');setError('');setNotice('');
+    try{const r=await fetch('/admin/api/promotions/sms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'deleteCampaign',campaignId:c.id,confirmDelete:true})});const d=await r.json();if(!r.ok)throw Error(d.error||'Deletion failed');setNotice('Campaign deleted. Audit history retained.');await refresh();}catch(e){setError(e.message);}finally{lock.current=false;setBusy('');}
   }
   async function action(kind, id) {
     if (lock.current || (kind === "activate" && !result)) return;
@@ -293,14 +313,14 @@ export default function PromotionsView({ initialCategories = [] }) {
         setResult(d); setPage(1); setCustomerQuery("");
         requestAnimationFrame(() => simulationRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
       } else {
-        if (kind === "activate") { setNotice("Campaign published successfully."); setResult(null); setTab("registry"); }
+        if (kind === "activate") { setNotice("Campaign published successfully."); setResult(null); setTab("registry"); if (smsAfterActivation && d.id) setSmsCampaign({id:d.id,title:p.title,audience:p.audience,initialTemplate:smsTemplate}); setSmsAfterActivation(false); setSmsTemplate(""); }
         else setNotice(kind === "pause" ? "Campaign paused." : "Campaign resumed.");
         await refresh();
       }
     } catch (e) { setError(e.message); }
     finally { lock.current = false; setBusy(""); }
   }
-  const enriched = useMemo(() => campaigns.map(c => ({ ...c, displayStatus: campaignStatus(c, now) })), [campaigns, now]);
+  const enriched = useMemo(() => campaigns.filter(c=>!c.deletedAt&&c.status!=='deleted').map(c => ({ ...c, displayStatus: campaignStatus(c, now) })), [campaigns, now]);
   const active = enriched.filter(c => c.displayStatus === "Active").length;
   const scheduled = enriched.filter(c => c.displayStatus === "Scheduled").length;
   const redemptions = enriched.reduce((sum,c) => sum + num(c.redemptions), 0);
@@ -357,7 +377,10 @@ export default function PromotionsView({ initialCategories = [] }) {
       <span className="px-2 text-[11px] font-medium text-[#7B8D97]">{tab === "builder" ? "Configure → Simulate → Publish" : "Monitor and manage published campaigns"}</span>
     </div>
 
+    {smsCampaign && <CampaignSmsPanel key={smsCampaign.id} campaign={smsCampaign} initialTemplate={smsCampaign.initialTemplate} onClose={()=>setSmsCampaign(null)}/>}
+    {smsDraft && <CampaignSmsPanel key="draft-sms" draft={smsDraft} initialTemplate={smsTemplate} onTemplateChange={setSmsTemplate} onClose={()=>setSmsDraft(null)}/>}
     {tab === "builder" && <>
+      <section className={`${PANEL} flex flex-wrap items-center gap-4 p-4`}><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#EAF7FA] text-[#087A97]"><Icon name="sparkles"/></div><div className="min-w-[180px] flex-1"><h3 className="text-sm font-extrabold">Campaign SMS Studio</h3><p className="mt-1 text-xs text-[#607681]">Generate creative message styles using the current campaign settings.</p><label className="mt-3 flex items-start gap-2 text-xs font-bold"><input type="checkbox" checked={smsAfterActivation} disabled={disabled} onChange={e=>setSmsAfterActivation(e.target.checked)} className="accent-[#087A97]"/>Open SMS Studio after activation</label></div><button type="button" className={SECONDARY} disabled={disabled} onClick={()=>setSmsDraft({ ...p, historyServiceId:p.audience==='serviceHistory'?p.historyServiceId:'', rewardServiceId:isServiceReward(p)?p.rewardServiceId:'', days:['all','new','targeted','inactive'].includes(p.audience)?0:p.days, threshold:['orders','spend','serviceHistory','inactive'].includes(p.audience)?p.threshold:0, value:p.reward==='freeService'?0:p.value, startsAt:p.startsAt+':00+05:30',endsAt:p.endsAt+':00+05:30' })}><Icon name="sparkles" className="h-4 w-4"/>Preview SMS templates</button></section>
       {/* QUICK START */}
       <section className={`${PANEL} p-4 sm:p-5`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#0094B6]">Quick start</div><h2 className="mt-1 text-[17px] font-extrabold tracking-[-0.025em]">Campaign templates</h2></div><span className="text-[11px] text-[#6D7E8A]">Choose a starting point, then customize.</span></div>
@@ -433,7 +456,7 @@ export default function PromotionsView({ initialCategories = [] }) {
     {tab === "registry" && <section className={`${PANEL} overflow-hidden`}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8EEF0] px-5 py-4"><div><div className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#0094B6]">Campaign operations</div><h2 className="mt-1 text-[18px] font-extrabold tracking-[-0.025em]">Campaign registry</h2><p className="mt-1 text-[11px] text-[#6D7E8A]">Latest {count(campaigns.length)} campaigns (API returns up to 100).</p></div><button type="button" className={PRIMARY} disabled={disabled} onClick={() => {applyPreset(PRESETS[0]);setTab("builder");}}><Icon name="gift" className="h-4 w-4"/>New campaign</button></div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8EEF0] p-4"><div className="flex flex-wrap gap-1 rounded-xl border border-[#E5ECEF] bg-[#FAFDFD] p-1.5">{["All","Active","Scheduled","Paused","Expired","Limit reached"].map(t => <button key={t} type="button" aria-pressed={statusFilter===t} onClick={() => setStatusFilter(t)} className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition ${statusFilter===t ? "bg-[#0094B6] text-white" : "text-[#6D7E8A] hover:bg-white"}`}>{t}</button>)}</div><div className="w-full sm:w-[240px]"><Search value={campaignQuery} onChange={setCampaignQuery} placeholder="Search campaigns…"/></div></div>
-      <div className="overflow-x-auto"><table className="w-full min-w-[780px] text-left text-[12px]"><thead className="border-b border-[#E5ECEF] bg-[#F6FAFB] text-[10px] font-extrabold uppercase tracking-wide text-[#6D7E8A]"><tr>{["Campaign","Reward","Validity","Status","Redemptions","Action"].map(t => <th scope="col" key={t} className="px-4 py-3">{t}</th>)}</tr></thead><tbody className="divide-y divide-[#E8EEF0]">{filteredCampaigns.map(c => <tr key={c.id} className="hover:bg-[#FAFDFD]"><td className="max-w-[250px] px-4 py-4"><div className="flex items-center gap-2.5"><div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#EAF7FA] text-[#0094B6]"><Icon name="gift" className="h-4 w-4"/></div><div className="min-w-0"><div className="break-words font-extrabold">{c.title}</div><div className="mt-1 text-[10px] leading-4 text-[#6D7E8A]">{OPTIONS.audience[c.audience] || c.audience}{c.audience === "orders" ? ` · ${c.orderCountMode === "submitted" ? "Submitted" : "Completed"}` : ""}</div></div></div></td><td className="px-4 py-4 font-bold">{rewardTitle(c)}</td><td className="whitespace-nowrap px-4 py-4 text-[#607681]"><div>{dateLabel(c.startsAt)}</div><div className="mt-1 text-[10px]">to {dateLabel(c.endsAt)}</div></td><td className="px-4 py-4"><Chip status={c.displayStatus}/></td><td className="px-4 py-4"><div className="font-extrabold tabular-nums">{count(c.redemptions)}{num(c.maxUses)>0 ? ` / ${count(c.maxUses)}` : ""}</div>{num(c.maxUses)>0 && <div className="mt-2 h-1.5 w-20 overflow-hidden rounded-full bg-[#EDF2F3]"><div className="h-full rounded-full bg-[#0094B6]" style={{width:`${Math.min(100,num(c.redemptions)/num(c.maxUses)*100)}%`}}/></div>}</td><td className="px-4 py-4"><button type="button" disabled={disabled || c.endsAt <= now} onClick={() => action(c.status === "paused" ? "resume" : "pause",c.id)} className={SECONDARY}><Icon name={c.status === "paused" ? "play" : "pause"} className="h-3.5 w-3.5"/>{c.status === "paused" ? "Resume" : "Pause"}</button></td></tr>)}</tbody></table>{!filteredCampaigns.length && <Empty icon="layers" title={loading ? "Loading campaigns…" : loadError ? "Campaigns unavailable" : "No campaigns found"} text={loadError ? "Refresh the campaign list to try again." : "Create a campaign or adjust your search filters."}/>}</div>
+      <div className="overflow-x-auto"><table className="w-full min-w-[780px] text-left text-[12px]"><thead className="border-b border-[#E5ECEF] bg-[#F6FAFB] text-[10px] font-extrabold uppercase tracking-wide text-[#6D7E8A]"><tr>{["Campaign","Reward","Validity","Status","Redemptions","Action"].map(t => <th scope="col" key={t} className="px-4 py-3">{t}</th>)}</tr></thead><tbody className="divide-y divide-[#E8EEF0]">{filteredCampaigns.map(c => <tr key={c.id} className="hover:bg-[#FAFDFD]"><td className="max-w-[250px] px-4 py-4"><div className="flex items-center gap-2.5"><div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#EAF7FA] text-[#0094B6]"><Icon name="gift" className="h-4 w-4"/></div><div className="min-w-0"><button type="button" disabled={disabled||c.displayStatus!=="Active"||c.visibility==="staff"} onClick={()=>setSmsCampaign(c)} className="break-words text-left font-extrabold enabled:hover:text-[#087A97] enabled:hover:underline disabled:cursor-default">{c.title}</button><div className="mt-1 text-[10px] leading-4 text-[#6D7E8A]">{OPTIONS.audience[c.audience] || c.audience}{c.audience === "orders" ? ` · ${c.orderCountMode === "submitted" ? "Submitted" : "Completed"}` : ""}</div></div></div></td><td className="px-4 py-4 font-bold">{rewardTitle(c)}</td><td className="whitespace-nowrap px-4 py-4 text-[#607681]"><div>{dateLabel(c.startsAt)}</div><div className="mt-1 text-[10px]">to {dateLabel(c.endsAt)}</div></td><td className="px-4 py-4"><Chip status={c.displayStatus}/></td><td className="px-4 py-4"><div className="font-extrabold tabular-nums">{count(c.redemptions)}{num(c.maxUses)>0 ? ` / ${count(c.maxUses)}` : ""}</div>{num(c.maxUses)>0 && <div className="mt-2 h-1.5 w-20 overflow-hidden rounded-full bg-[#EDF2F3]"><div className="h-full rounded-full bg-[#0094B6]" style={{width:`${Math.min(100,num(c.redemptions)/num(c.maxUses)*100)}%`}}/></div>}</td><td className="px-4 py-4"><button type="button" disabled={disabled || c.endsAt <= now} onClick={() => action(c.status === "paused" ? "resume" : "pause",c.id)} className={SECONDARY}><Icon name={c.status === "paused" ? "play" : "pause"} className="h-3.5 w-3.5"/>{c.status === "paused" ? "Resume" : "Pause"}</button><button type="button" className={`${SECONDARY} ml-1 mt-1`} disabled={disabled} onClick={()=>setSmsCampaign(c)}>SMS Studio</button>{canDeleteCampaign(c,now)?<button type="button" disabled={disabled} onClick={()=>deleteCampaign(c)} className={`${SECONDARY} ml-1 mt-1 !border-red-200 !text-red-700`}>Delete · {deletionLabel(c,now)}</button>:<div className="mt-1 text-[10px] text-slate-500">Deletion unavailable</div>}</td></tr>)}</tbody></table>{!filteredCampaigns.length && <Empty icon="layers" title={loading ? "Loading campaigns…" : loadError ? "Campaigns unavailable" : "No campaigns found"} text={loadError ? "Refresh the campaign list to try again." : "Create a campaign or adjust your search filters."}/>}</div>
       <div className="border-t border-[#E8EEF0] bg-[#FAFCFC] px-5 py-3 text-[11px] text-[#6D7E8A]">Showing {count(filteredCampaigns.length)} of {count(campaigns.length)} loaded campaigns. Status reflects the validity period and redemption limit.</div>
     </section>}
   </main>;
