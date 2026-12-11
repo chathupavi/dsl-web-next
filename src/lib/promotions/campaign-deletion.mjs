@@ -8,9 +8,13 @@ export function creationMillis(v){
   return Number.isFinite(seconds)&&Number.isFinite(nanos)?seconds*1000+nanos/1e6:NaN;
 }
 export function deletionReason(p,now=Date.now()){
-  if(!p||p.deletedAt||p.status==='deleted')return 'Campaign not found or already deleted.';
+  if(!p||p.deletedAt||p.smsArchivedAt||p.status==='deleted')return 'Campaign not found or already deleted.';
   const created=creationMillis(p.createdAt);
   if(!Number.isFinite(created)||created>now||now-created>=DELETE_WINDOW_MS)return 'Campaign deletion is only available during the first 24 hours after creation.';
-  if(!Number.isSafeInteger(p.redemptions??0)||(p.redemptions??0)>0)return 'Campaign has redemption history. Pause it instead.';
   return null;
+}
+
+export function hasCommitments(p,{usage=false,attempts=false,requests=false}={}){
+  const count=p?.redemptions??0;
+  return !Number.isSafeInteger(count)||count>0||usage||attempts||requests;
 }

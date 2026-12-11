@@ -85,7 +85,7 @@ env:
       - RUNTIME
 
   - variable: PROMOTION_SMS_ENABLED
-    value: "false"
+    value: "true"
     availability:
       - RUNTIME
 

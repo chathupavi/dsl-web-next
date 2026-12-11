@@ -5,8 +5,8 @@ import { getAdminSession } from '@/lib/admin-session';
 import { getServiceCategories } from '@/lib/admin-data';
 import { LIMIT,TTL,approvedPhones,isSendable,fingerprint,phoneKey } from '@/lib/promotions/campaign-sms-core.mjs';
 import { validScope, isCustom, broader, previewKind } from '@/lib/promotions/campaign-sms-scope.mjs';
-import { deletionReason } from '@/lib/promotions/campaign-deletion.mjs';
-import { segmentEstimate } from '@/lib/promotions/campaign-sms-core.mjs';
+import { deletionReason, hasCommitments } from '@/lib/promotions/campaign-deletion.mjs';
+import { finalMessage } from '@/lib/promotions/campaign-sms-editor.mjs';
 import { testablePreview, acceptedTest } from '@/lib/promotions/campaign-sms-proof.mjs';
 import { validate } from '@/lib/promotions/engine.mjs';
 import { creativeTemplates, creativeMessage } from '@/lib/promotions/campaign-sms-creative.mjs';
@@ -61,14 +61,22 @@ async function preview(b,owner){
     if(!approved.size||approved.size>5000)throw Error('Select 1 to 5,000 unique approved numbers.');
   }catch(e){throw fail(e.message);}
   const {ref,p,now,rows,eligibleCount,notInHistory,ineligible,alreadyAttempted,historyMismatch}=await loadAudience(b.campaignId,approved,scope,custom);
-  let option;try{option=creativeMessage(p,b.template,await serviceNames());}catch(e){throw fail(e.message);}
-  const message=broader(scope)?option.message+' Check eligibility with Deluxe before redeeming.':option.message;
-  if(message.length>500)throw fail('This message with the wider-audience eligibility notice exceeds 500 characters. Choose a shorter template.');
-  const estimate=segmentEstimate(message), recipients=rows.slice(0,LIMIT).map(r=>r.mobile);
+  let message,estimate,templateId;
+  try{
+    if(b.messageMode==='manual'||b.messageMode==='edited'){
+      ({message,estimate}=finalMessage(b.message,scope));
+      templateId=b.messageMode;
+    }else{
+      const option=creativeMessage(p,b.template,await serviceNames());
+      ({message,estimate}=finalMessage(option.message,scope));
+      templateId=b.template;
+    }
+  }catch(e){throw fail(e.message);}
+  const recipients=rows.slice(0,LIMIT).map(r=>r.mobile);
   const customRecipients=recipients.filter(phone=>custom.includes(phone));
   if(!recipients.length)return {previewId:null,message,estimate,eligibleCount,recipients:[],notInHistory,ineligible,alreadyAttempted,historyMismatch};
   const job=ref.collection('smsPreviews').doc();
-  await job.create({owner,audienceSource:'operator-approved-v2',permissionConfirmed:true,audienceScope:scope,customRecipients,template:b.template,message,recipients,fingerprint:fingerprint(p),expiresAt:now+TTL,createdAt:FieldValue.serverTimestamp()});
+  await job.create({owner,audienceSource:'operator-approved-v2',permissionConfirmed:true,audienceScope:scope,customRecipients,template:templateId,message,recipients,fingerprint:fingerprint(p),expiresAt:now+TTL,createdAt:FieldValue.serverTimestamp()});
   return {previewId:job.id,message,estimate,audienceScope:scope,eligibleCount,recipients:recipients.map((phone,index)=>({index,mobile:mask(phone)})),expiresAt:now+TTL,notInHistory,ineligible,alreadyAttempted,historyMismatch};
 }
 export async function POST(request){
@@ -85,7 +93,7 @@ export async function POST(request){
     }
     if(!validId(b.campaignId))throw fail('Invalid campaign');
     const ref=adminDb.collection('promotions').doc(b.campaignId), owner=who(session);
-    if(b.action==='deleteCampaign'){
+    if(b.action==='deleteCampaign'||b.action==='archiveCampaign'){
       if(b.confirmDelete!==true)throw fail('Confirm deletion.');
       await adminDb.runTransaction(async tx=>{
         const snap=await tx.get(ref),p=snap.data(),now=Date.now();
@@ -95,10 +103,15 @@ export async function POST(request){
           tx.get(ref.collection('customers').limit(1)),tx.get(ref.collection('smsAttempts').limit(1)),
           tx.get(adminDb.collection('orders').where('promotionRequested.id','==',b.campaignId).limit(1))
         ]);
-        if(!usage.empty||!attempts.empty||!requests.empty)throw fail('Campaign has customer reward requests, usage or customer SMS attempts. Pause instead to preserve commitments.',409);
+        const commitments=hasCommitments(p,{usage:!usage.empty,attempts:!attempts.empty,requests:!requests.empty});
+        if(b.action==='archiveCampaign'){
+          tx.update(ref,{smsArchivedAt:FieldValue.serverTimestamp(),smsArchivedBy:owner,updatedAt:FieldValue.serverTimestamp(),updatedBy:owner});
+          return;
+        }
+        if(commitments)throw Object.assign(fail('This campaign has customer activity. Archive it to remove it from the main registry while keeping rewards and history.',409),{code:'ARCHIVE_REQUIRED'});
         tx.update(ref,{status:'deleted',deletedAt:FieldValue.serverTimestamp(),deletedBy:owner,deletedOriginalEndsAt:p.endsAt,endsAt:Math.min(Number(p.endsAt)||now,now),updatedAt:FieldValue.serverTimestamp(),updatedBy:owner});
       });
-      return reply({ok:true});
+      return reply({ok:true,archived:b.action==='archiveCampaign'});
     }
     if(b.action==='status'){
       const docs=await bounded(ref.collection('smsAttempts'),5000,'SMS ledger');
@@ -133,12 +146,12 @@ export async function POST(request){
     const test=(await ref.collection('smsPreviews').doc(b.previewId).collection('smsTests').doc(b.testId).get()).data();
     if(!acceptedTest(job,test))throw fail('Send a test of this exact preview and confirm receipt first.',409);
     return await dispatch(secret,{campaignId:b.campaignId,previewId:b.previewId,index:b.index,testId:b.testId,testReceived:true});
-  }catch(e){console.error('[Campaign SMS]',e.status??500);return reply({error:e.status?e.message:'Campaign SMS request failed. Check server logs.'},e.status??500);}
+  }catch(e){console.error('[Campaign SMS]',e.status??500);return reply({error:e.status?e.message:'Campaign SMS request failed. Check server logs.',...(e.code==='ARCHIVE_REQUIRED'?{code:e.code}:{})},e.status??500);}
 }
 
 async function dispatch(secret,body){
   // Fixed internal endpoint; no browser-supplied SMS body or customer dispatch number.
   let r;try{r=await fetch('https://shoelaundry-backend-531378737192.us-central1.run.app/api/sms/campaign',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${secret}`},body:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(45000)});}catch{return reply({status:'unknown',error:'SMS response unconfirmed; check the attempt before continuing.'},502);}
   let d;try{d=await r.json();}catch{return reply({status:'unknown',error:'Unexpected SMS backend response.'},502);}
-  return reply({status:d.status??'unknown',id:d.id??null,error:d.error??null},r.ok?200:r.status);
+  return reply({status:d.status??(r.status===503&&d.error==='Campaign SMS disabled'?'blocked':r.status===401&&d.error==='Unauthorized'?'blocked':'unknown'),id:d.id??null,error:d.error??null},r.ok?200:r.status);
 }
